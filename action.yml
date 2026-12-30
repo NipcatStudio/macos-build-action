@@ -1,0 +1,64 @@
+name: Nipcat macOS build scheduler
+description: Schedule a private macOS build, fall back to a hosted Mac and recover lost queue slots.
+inputs:
+  mode:
+    description: Run schedule or reconcile.
+    required: false
+    default: 'schedule'
+  check_script:
+    description: Workspace-relative path to the caller's Node readiness script.
+    required: true
+  check_arg:
+    description: Single argument passed to the readiness script.
+    required: false
+    default: '--check'
+  commit:
+    description: Verified 40-character lowercase commit SHA, required for schedule.
+    required: false
+  cloud_only:
+    description: Set to true to bypass private dispatch.
+    required: false
+    default: 'false'
+  attempt:
+    description: Hosted queue attempt (1 through 3) for reconcile.
+    required: false
+    default: '1'
+  dispatch_event:
+    description: Private repository_dispatch event type, required for schedule.
+    required: false
+  private_workflow:
+    description: Private workflow filename, required for schedule.
+    required: false
+  private_title_prefix:
+    description: Private run title before the space, tag and request suffix, required for schedule.
+    required: false
+  private_job_name:
+    description: Private job whose start indicates that a Mac has claimed the build.
+    required: false
+    default: 'build'
+  public_workflow:
+    description: Caller workflow filename to dispatch for a hosted retry.
+    required: false
+    default: 'nipcat-macos-backfill.yml'
+  cloud_job_name:
+    description: Hosted macOS job to inspect during reconciliation.
+    required: false
+    default: 'build-macos'
+  allowed_ref:
+    description: Full branch ref required for the caller and used for retries.
+    required: false
+    default: 'refs/heads/main'
+  tag_pattern:
+    description: JavaScript regular expression for the release tag.
+    required: false
+    default: '^v\d+\.\d+\.\d+-nipcat\.\d+$'
+  builder_owner:
+    description: Only dispatch to a different repository under this owner.
+    required: false
+    default: 'NipcatStudio'
+outputs:
+  route:
+    description: In schedule mode, private_complete for verified assets or cloud for hosted fallback.
+runs:
+  using: 'node24'
+  main: 'src/index.mjs'
