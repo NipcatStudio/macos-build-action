@@ -5,20 +5,34 @@ const minute = 60_000
 // Never replay a POST with an uncertain outcome. Reads are retried by the watch loop.
 export function github(repo, token, request = fetch) {
   return async (path, data) => {
-    const response = await request(`https://api.github.com/repos/${repo}/${path}`, {
-      method: data ? 'POST' : 'GET',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: data && JSON.stringify(data),
-      redirect: 'error',
-      signal: AbortSignal.timeout(15_000)
-    })
+    let response
+    try {
+      response = await request(`https://api.github.com/repos/${repo}/${path}`, {
+        method: data ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: data && JSON.stringify(data),
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000)
+      })
+    } catch {
+      throw new Error('GitHub API request failed')
+    }
     if (!response.ok) throw new Error(`GitHub HTTP ${response.status}`)
-    if (!data) return response.json()
+    if (!data) {
+      try {
+        return await response.json()
+      } catch {
+        throw new Error('Invalid GitHub API JSON')
+      }
+    }
   }
 }
 
 export async function privateState(api, options) {
   const { privateWorkflow, privateTitlePrefix, privateJobName = 'build', tag, id } = options
+  if (!privateJobName?.trim() || /[\r\n]/.test(privateJobName)) {
+    throw new Error('Invalid private_job_name')
+  }
   const title = `${privateTitlePrefix} ${tag} #${id}`
   const { workflow_runs: runs } = await api(
     `actions/workflows/${privateWorkflow}/runs?event=repository_dispatch&per_page=100`
@@ -43,6 +57,7 @@ export async function schedule(options) {
     dispatchEvent,
     privateWorkflow,
     privateTitlePrefix,
+    privateJobName = 'build',
     api,
     ready,
     now = Date.now,
@@ -56,6 +71,9 @@ export async function schedule(options) {
   if (!/^[\w.-]+\.ya?ml$/.test(privateWorkflow)) throw new Error('Invalid private_workflow')
   if (!privateTitlePrefix?.trim() || /[\r\n]/.test(privateTitlePrefix)) {
     throw new Error('Invalid private_title_prefix')
+  }
+  if (!privateJobName?.trim() || /[\r\n]/.test(privateJobName)) {
+    throw new Error('Invalid private_job_name')
   }
   if (!api) return 'cloud'
   try {

@@ -181,7 +181,7 @@ test('rejects an invalid commit even when private dispatch is bypassed', async (
   }
 })
 
-test('GitHub requests refuse redirects, set a timeout and surface HTTP 403', async (t) => {
+test('GitHub requests refuse redirects, set a timeout, surface HTTP 403 and sanitize native errors', async (t) => {
   const timeout = t.mock.method(AbortSignal, 'timeout')
   const api = github('owner/repo', 'token', async (url, opts) => {
     assert.equal(url, 'https://api.github.com/repos/owner/repo/dispatches')
@@ -193,6 +193,22 @@ test('GitHub requests refuse redirects, set a timeout and surface HTTP 403', asy
   })
   await assert.rejects(api('dispatches', {}), /GitHub HTTP 403/)
   assert.deepEqual(timeout.mock.calls[0].arguments, [15_000])
+
+  const failingFetch = github('owner/repo', 'secret-token-value', async () => {
+    throw new TypeError('invalid header secret-token-value')
+  })
+  await assert.rejects(failingFetch('actions/runs/1'), (err) => {
+    assert.equal(err.message, 'GitHub API request failed')
+    return !err.message.includes('secret-token-value')
+  })
+
+  const badJson = github('owner/repo', 'secret-token-value', async () => {
+    return new Response('not-json secret-token-value', { status: 200 })
+  })
+  await assert.rejects(badJson('actions/runs/1'), (err) => {
+    assert.equal(err.message, 'Invalid GitHub API JSON')
+    return !err.message.includes('secret-token-value')
+  })
 })
 
 const lost = {

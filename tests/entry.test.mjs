@@ -71,6 +71,9 @@ function run(t, inputs = {}, expectedError) {
   writeFileSync(join(root, 'api.mjs'), stub)
   writeFileSync(join(root, 'outside.mjs'), checker)
   symlinkSync(join(root, 'outside.mjs'), join(cwd, 'link.mjs'))
+  mkdirSync(join(cwd, 'dir-script'), { recursive: true })
+  writeFileSync(join(cwd, 'dir-script/index.mjs'), checker)
+  writeFileSync(join(cwd, '..check.mjs'), checker)
   const env = {
     GITHUB_REPOSITORY: 'Example/desktop',
     GITHUB_REF: 'refs/heads/main',
@@ -110,7 +113,7 @@ function run(t, inputs = {}, expectedError) {
   for (const check of checks) {
     assert.deepEqual(check.leaked, [])
     assert.equal(check.token, 'public')
-    assert.deepEqual(check.args, [join(cwd, script), env.INPUT_CHECK_ARG ?? '--check'])
+    assert.deepEqual(check.args, [join(cwd, env.INPUT_CHECK_SCRIPT), env.INPUT_CHECK_ARG ?? '--check'])
     assert.ok(check.output.startsWith(join(temp, 'mac-check-')))
     assert.notEqual(check.output, env.GITHUB_OUTPUT)
   }
@@ -160,24 +163,37 @@ test('schedule accepts a custom tag, checker argument and case-insensitive build
   assert.equal(result.events[0].data.client_payload.version, 'release-1')
 })
 
-test('prefixes, suffixes and extra spaces do not verify readiness', (t) => {
-  const result = run(t, {
-    ...schedule,
-    CHECK_RESULT: 'already_ready=true-ish\nnot_already_ready=true\nalready_ready=true \n'
-  })
-  assert.equal(result.output, 'route=cloud\n')
+test('prefixes, suffixes, extra spaces and contradictory duplicates do not verify readiness', (t) => {
+  for (const CHECK_RESULT of [
+    'already_ready=true-ish\nnot_already_ready=true\nalready_ready=true \n',
+    'already_ready=true\nalready_ready=false\n',
+    'already_ready=false\nalready_ready=true\n',
+    'already_ready=true\nalready_ready=true\n'
+  ]) {
+    const result = run(t, { ...schedule, CHECK_RESULT })
+    assert.equal(result.output, 'route=cloud\n')
+    assert.equal(result.checks.length, 1)
+  }
+})
+
+test('a symlink outside the checkout or a directory script cannot certify release assets', (t) => {
+  for (const INPUT_CHECK_SCRIPT of ['link.mjs', 'dir-script']) {
+    const result = run(t, { ...schedule, INPUT_CHECK_SCRIPT })
+    assert.equal(result.output, 'route=cloud\n')
+    assert.deepEqual(result.checks, [])
+  }
+})
+
+test('a relative filename starting with two dots stays allowed inside the workspace', (t) => {
+  const result = run(t, { ...schedule, INPUT_CHECK_SCRIPT: '..check.mjs' })
+  assert.equal(result.output, 'route=private_complete\n')
   assert.equal(result.checks.length, 1)
 })
 
-test('a symlink outside the checkout cannot certify release assets', (t) => {
-  const result = run(t, { ...schedule, INPUT_CHECK_SCRIPT: 'link.mjs' })
-  assert.equal(result.output, 'route=cloud\n')
-  assert.deepEqual(result.checks, [])
-})
-
-test('cloud only, missing credentials, disallowed owners and self-dispatch skip private work', (t) => {
+test('cloud only accepts case-insensitive true/false; missing credentials, disallowed owners and self-dispatch skip private work', (t) => {
   for (const change of [
     { INPUT_CLOUD_ONLY: 'true' },
+    { INPUT_CLOUD_ONLY: 'True' },
     { NIPCAT_MAC_BUILDER_TOKEN: '' },
     { NIPCAT_MAC_BUILDER_REPO: '' },
     { NIPCAT_MAC_BUILDER_REPO: 'Other/test' },
@@ -189,6 +205,9 @@ test('cloud only, missing credentials, disallowed owners and self-dispatch skip 
     assert.deepEqual(result.events, [])
     assert.deepEqual(result.checks, [])
   }
+  const result = run(t, { ...schedule, INPUT_CLOUD_ONLY: 'FALSE' })
+  assert.equal(result.output, 'route=private_complete\n')
+  assert.equal(result.events.length, 2)
 })
 
 const reconcile = {
@@ -239,19 +258,35 @@ test('reject invalid common inputs before dispatch or readiness checks', (t) => 
     [{ INPUT_MODE: 'other' }, /Invalid mode/],
     [{ INPUT_MODE: '' }, /Invalid mode/],
     [{ GITHUB_REPOSITORY: 'owner/repo/extra' }, /GITHUB_REPOSITORY/],
+    [{ GITHUB_RUN_ID: '' }, /GITHUB_RUN_ID/],
+    [{ GITHUB_RUN_ID: 'x' }, /GITHUB_RUN_ID/],
+    [{ GITHUB_RUN_ID: '0' }, /GITHUB_RUN_ID/],
+    [{ GITHUB_RUN_ATTEMPT: undefined }, /GITHUB_RUN_ATTEMPT/],
+    [{ GITHUB_RUN_ATTEMPT: 'y' }, /GITHUB_RUN_ATTEMPT/],
+    [{ GITHUB_RUN_ATTEMPT: '0' }, /GITHUB_RUN_ATTEMPT/],
     [{ GITHUB_REF: 'refs/heads/dev' }, /allowed_ref/],
     [{ GITHUB_REF: 'refs/tags/x', INPUT_ALLOWED_REF: 'refs/tags/x' }, /allowed_ref/],
     [{ TAG: 'bad' }, /Invalid TAG/],
     [{ TAG: '', INPUT_TAG_PATTERN: '.*' }, /Invalid TAG/],
-    [{ INPUT_TAG_PATTERN: '[' }, /Invalid regular expression/],
+    [{ TAG: 'v' + '1'.repeat(128), INPUT_TAG_PATTERN: '.*' }, /Invalid TAG/],
+    [{ INPUT_TAG_PATTERN: '' }, /Invalid tag_pattern/],
+    [{ INPUT_TAG_PATTERN: '   ' }, /Invalid tag_pattern/],
+    [{ INPUT_TAG_PATTERN: 'a'.repeat(257) }, /Invalid tag_pattern/],
+    [{ INPUT_TAG_PATTERN: '[' }, /Invalid tag_pattern/],
     [{ REQUEST_ID: 'abc/123' }, /request ID/],
     [{ REQUEST_ID: 'x'.repeat(101) }, /request ID/],
     [{ INPUT_CHECK_SCRIPT: '' }, /check_script/],
     [{ INPUT_CHECK_SCRIPT: '../x.mjs' }, /check_script/],
     [{ INPUT_CHECK_SCRIPT: 'tools/../../x.mjs' }, /check_script/],
     [{ INPUT_CHECK_SCRIPT: join(src, 'index.mjs') }, /check_script/],
+    [{ INPUT_CHECK_ARG: '' }, /check_arg/],
+    [{ INPUT_CHECK_ARG: '   ' }, /check_arg/],
     [{ INPUT_PUBLIC_WORKFLOW: '../public.yml' }, /public_workflow/],
     [{ INPUT_MODE: 'reconcile', INPUT_PUBLIC_WORKFLOW: 'public.txt' }, /public_workflow/],
+    [{ INPUT_MODE: 'reconcile', INPUT_ATTEMPT: '' }, /Invalid attempt/],
+    [{ INPUT_MODE: 'reconcile', INPUT_ATTEMPT: '4' }, /Invalid attempt/],
+    [{ INPUT_MODE: 'reconcile', INPUT_CLOUD_JOB_NAME: '' }, /Invalid cloud_job_name/],
+    [{ INPUT_MODE: 'reconcile', INPUT_CLOUD_JOB_NAME: '  ' }, /Invalid cloud_job_name/],
     [{ INPUT_BUILDER_OWNER: 'Example.*' }, /builder_owner/]
   ]) run(t, { ...schedule, ...change }, error)
 })
@@ -260,6 +295,11 @@ test('schedule requires a commit and safe dispatch settings even for a forced cl
   for (const [change, error] of [
     [{ INPUT_COMMIT: undefined }, /commit/],
     [{ INPUT_COMMIT: 'A'.repeat(40) }, /commit/],
+    [{ INPUT_CLOUD_ONLY: 'yes' }, /Invalid cloud_only/],
+    [{ INPUT_CLOUD_ONLY: '' }, /Invalid cloud_only/],
+    [{ INPUT_PRIVATE_JOB_NAME: '' }, /Invalid private_job_name/],
+    [{ INPUT_PRIVATE_JOB_NAME: '  ' }, /Invalid private_job_name/],
+    [{ INPUT_PRIVATE_JOB_NAME: 'a\nb' }, /Invalid private_job_name/],
     [{ INPUT_DISPATCH_EVENT: undefined }, /dispatch_event/],
     [{ INPUT_DISPATCH_EVENT: 'a b' }, /dispatch_event/],
     [{ INPUT_DISPATCH_EVENT: 'a'.repeat(101) }, /dispatch_event/],
@@ -271,7 +311,8 @@ test('schedule requires a commit and safe dispatch settings even for a forced cl
   ]) run(t, { ...schedule, INPUT_CLOUD_ONLY: 'true', ...change }, error)
 })
 
-test('production source contains no caller-specific projects', () => {
+test('production source and action manifest contain no caller-specific projects', () => {
+  assert.doesNotMatch(readFileSync(join(src, '../action.yml'), 'utf8'), /orca|t3code/i)
   for (const file of readdirSync(src, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) {
       assert.doesNotMatch(readFileSync(join(file.parentPath, file.name), 'utf8'), /orca|t3code/i)
