@@ -16,3 +16,72 @@ jobs:
         with:
           node-version: '24'
       - run: node --test tests/*.test.mjs
+
+  live-action-smoke:
+    if: startsWith(github.ref, 'refs/heads/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TAG: 'v0.0.1-nipcat.1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Create readiness check
+        run: |
+          mkdir -p .ci-smoke
+          cat > .ci-smoke/check-ready.mjs <<'EOF'
+          import assert from 'node:assert/strict'
+          import { appendFileSync } from 'node:fs'
+
+          const ready = process.argv[2]
+          assert.match(ready, /^(true|false)$/)
+          assert.match(process.version, /^v24\./)
+          assert.ok(!Object.keys(process.env).some(key => key.startsWith('INPUT_')))
+          console.log(`Node ${process.version} already_ready=${ready}`)
+          appendFileSync(process.env.GITHUB_OUTPUT, `already_ready=${ready}\n`)
+          EOF
+
+      - name: Schedule a cloud-only build
+        id: schedule
+        uses: ./
+        with:
+          mode: schedule
+          cloud_only: 'true'
+          commit: ${{ github.sha }}
+          check_script: .ci-smoke/check-ready.mjs
+          dispatch_event: smoke-macos-backfill
+          private_workflow: smoke-private.yml
+          private_title_prefix: Smoke Private Build
+          allowed_ref: ${{ github.ref }}
+
+      - name: Verify cloud route
+        env:
+          ROUTE: ${{ steps.schedule.outputs.route }}
+        run: test "$ROUTE" = cloud
+
+      - name: Reconcile already-ready assets
+        uses: ./
+        with:
+          mode: reconcile
+          attempt: '1'
+          check_script: .ci-smoke/check-ready.mjs
+          check_arg: 'true'
+          allowed_ref: ${{ github.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Reconcile against the live Jobs API
+        uses: ./
+        with:
+          mode: reconcile
+          attempt: '1'
+          check_script: .ci-smoke/check-ready.mjs
+          check_arg: 'false'
+          cloud_job_name: live-action-smoke
+          allowed_ref: ${{ github.ref }}
+        env:
+          GH_TOKEN: ${{ github.token }}
